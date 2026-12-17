@@ -1,0 +1,107 @@
+# ==============================================================================
+# Docker Compose override de producción — Seguimiento de Obra
+#
+# Opción A (por defecto — Traefik con HTTPS automático):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Opción B (alternativa — Cloudflare Tunnel sin abrir puertos entrantes):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile cloudflare up -d --build
+# ==============================================================================
+
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  db:
+    restart: unless-stopped
+    ports: !reset []
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.50"
+          memory: 1536M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+  backend:
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      USE_X_ACCEL_REDIRECT: ${USE_X_ACCEL_REDIRECT:-true}
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.50"
+          memory: 1024M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+  frontend:
+    restart: unless-stopped
+    # En producción el tráfico entra vía Traefik o Cloudflare Tunnel, nunca por puerto directo
+    ports: !reset []
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks:
+      - internal
+      - traefik_public
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik_public}"
+      - "traefik.http.routers.seguimiento-obra.rule=Host(`${APP_DOMAIN:-obra.ejemplo.com}`)"
+      - "traefik.http.routers.seguimiento-obra.entrypoints=${TRAEFIK_ENTRYPOINT_WEBSECURE:-websecure}"
+      - "traefik.http.routers.seguimiento-obra.tls=true"
+      - "traefik.http.routers.seguimiento-obra.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}"
+      - "traefik.http.routers.seguimiento-obra.service=seguimiento-obra"
+      - "traefik.http.services.seguimiento-obra.loadbalancer.server.port=8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["cloudflare"]
+    restart: unless-stopped
+    command:
+      - tunnel
+      - --no-autoupdate
+      - run
+      - --token
+      - ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      frontend:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+        reservations:
+          cpus: "0.05"
+          memory: 32M
+
+networks:
+  traefik_public:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik_public}
